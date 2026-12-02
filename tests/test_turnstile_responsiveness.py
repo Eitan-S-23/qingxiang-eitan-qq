@@ -1683,7 +1683,7 @@ def test_uncertain_click_then_hidden_checkbox_is_not_reset_evidence(monkeypatch)
 def test_probe_errors_interrupt_reset_checkbox_settling(monkeypatch):
     async def scenario():
         loop = asyncio.get_running_loop()
-        clock = [loop.time()]
+        clock = [1000.0]  # Exact virtual timestamps keep the 1.5-second boundary deterministic.
         clicks = turnstile._ClickSession()
         clicks.dispatched = 1
         ready = turnstile._probe_result("ready", present=True, target={**CHECKBOX, "kind": "checkbox"},

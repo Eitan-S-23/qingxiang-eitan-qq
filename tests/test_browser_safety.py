@@ -4303,7 +4303,7 @@ def test_oauth_recovered_slow_blank_navigation_still_waits_for_original_budget(o
     case.page.goto.side_effect = None
     case.page.goto.return_value = None  # GET 已发出但尚未提交，不能仅因恢复用尽而推断失败。
     result = asyncio.run(case.run(budget=40))
-    assert case.clock.now - started == 40
+    assert case.clock.now == started + 40  # Compare the original deadline without cancellation error.
     assert result["error"] == "oauth_timeout"
     assert result["timeout_kind"] == "overall"
     assert result["navigation"]["state"] == "uncommitted"
