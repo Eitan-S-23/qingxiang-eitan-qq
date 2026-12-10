@@ -170,11 +170,10 @@ def test_qingxiang_workflow_only_exposes_required_secrets_to_execution():
     steps = {step.get("id", step["name"]): step for step in job["steps"]}
     assert job["timeout-minutes"] == 360
     assert steps["checkout"]["with"]["persist-credentials"] is False
-    assert steps["setup_proxy"]["env"] == {
-        "CLASH_CONFIG": "${{ secrets.CLASH_CONFIG }}",
-        "CLASH_DNS_MODE": "system",
-        "PROXY_REQUIRED": "true",
+    assert steps["setup_warp"]["env"] == {
+        "WARP_CONFIG_JSON": "${{ secrets.WARP_CONFIG_JSON }}",
     }
+    assert steps["setup_warp"]["run"] == "bash ci/setup_warp.sh"
     checkin_env = steps["按账号顺序签到、回读并汇总通知"]["env"]
     assert set(k for k in checkin_env if not k.startswith("PYTHON")) == {
         "CHECKIN_ACCOUNTS_JSON", "CHECKIN_PROXY", "QINGXIANG_EMAIL", "QINGXIANG_PASSWORD",
@@ -182,8 +181,34 @@ def test_qingxiang_workflow_only_exposes_required_secrets_to_execution():
     }
     assert checkin_env["CHECKIN_ACCOUNTS_JSON"] == "${{ secrets.CHECKIN_ACCOUNTS_JSON }}"
     assert checkin_env["CHECKIN_PROXY"] == "http://127.0.0.1:7897"
-    assert steps["停止 WARP 代理"]["if"] == "always()"
+    assert steps["停止原生 WARP 代理"]["if"] == "always()"
+    assert steps["停止原生 WARP 代理"]["run"] == "bash ci/stop_warp.sh"
     assert "cache" not in str(job).lower()
+
+
+def test_qingxiang_uses_pinned_usque_without_clash_config():
+    setup = (WORKFLOW.parents[2] / "ci/setup_warp.sh").read_text(encoding="utf-8")
+    stop = (WORKFLOW.parents[2] / "ci/stop_warp.sh").read_text(encoding="utf-8")
+    assert 'USQUE_VERSION="4.2.1"' in setup
+    assert 'USQUE_SHA256="' in setup
+    assert len(setup.split('USQUE_SHA256="', 1)[1].split('"', 1)[0]) == 64
+    assert "WARP_CONFIG_JSON" in setup
+    assert "register -a" not in setup
+    assert "未设置 Secret WARP_CONFIG_JSON" in setup
+    assert "--bind 127.0.0.1 --port" in setup
+    assert "CLASH_CONFIG" not in setup
+    assert "install_mihomo" not in setup.lower()
+    assert "config.json" in stop and "usque.pid" in stop
+
+
+def test_native_warp_setup_fails_before_download_without_config(tmp_path):
+    script = WORKFLOW.parents[2] / "ci/setup_warp.sh"
+    env = {"PATH": os.environ.get("PATH", ""), "RUNNER_TEMP": str(tmp_path), "WARP_CONFIG_JSON": ""}
+    completed = subprocess.run(["bash", str(script)], cwd=script.parents[1], env=env,
+                               capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert completed.returncode == 1
+    assert "未设置 Secret WARP_CONFIG_JSON" in completed.stdout
+    assert list((tmp_path / "usque-warp").iterdir()) == []
 
 
 @pytest.mark.parametrize(("required", "expected"), [("true", 1), ("false", 0)])

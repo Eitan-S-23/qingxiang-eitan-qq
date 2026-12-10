@@ -7,7 +7,7 @@
 
 **先看 [双站签到配置与通知说明](docs/QINGXIANG_ACTIONS.md)。**
 专用流程支持多个轻享AI和 ChatflowsAI 账号，使用 `CHECKIN_ACCOUNTS_JSON` Secret 配置；旧的单账号 Secrets 仍兼容。
-账号之间随机等待 20–30 分钟，所有账号共用 `CLASH_CONFIG` 中的 WARP 出口。运行前需配置 WARP 和企业微信 webhook。
+账号之间随机等待 20–30 分钟，所有账号共用原生 usque WARP 出口。运行前需配置小型 `WARP_CONFIG_JSON` 和企业微信 webhook，不需要 FlClash/Mihomo YAML。
 运行「轻享AI与ChatflowsAI多账号签到及企业微信通知」。
 当前定时为每天北京时间 05:48、08:48、15:48、22:48。
 

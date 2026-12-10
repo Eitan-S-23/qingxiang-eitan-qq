@@ -4,7 +4,7 @@
 
 本分支基于 `TheFloodDragon/auto-checkin` 的提交
 `68bdeb934715f45cb9528a243c99bcb73735c0e8` 改进，保留 MIT 许可证。
-双站专用入口为根目录 `qingxiang_checkin.py`。GitHub Actions 使用 Python 3.11、仓库内的 Mihomo 启动脚本和固定版本的 PyYAML 解析 WARP 配置；不需要浏览器、模型 API Key 或付费打码服务。
+双站专用入口为根目录 `qingxiang_checkin.py`。GitHub Actions 使用 Python 3.11 和固定版本的 `usque` 直接建立 WARP HTTP 代理；不需要 Clash/Mihomo、浏览器、模型 API Key 或付费打码服务。
 
 ## 配置与启用
 
@@ -14,7 +14,7 @@
 
    | Secret 名称 | 内容 |
    |---|---|
-   | `CLASH_CONFIG` | 必填：WARP 仓库导出的 Mihomo/Clash YAML 完整内容 |
+   | `WARP_CONFIG_JSON` | 必填：WARP 仓库 artifact 中的 `usque-config.json` 完整内容，不是 FlClash/Mihomo YAML |
    | `CHECKIN_ACCOUNTS_JSON` | 可选：多组轻享AI / ChatflowsAI 账号的 JSON 数组 |
    | `QINGXIANG_EMAIL` / `QINGXIANG_PASSWORD` | 兼容旧配置：单个轻享AI账号；仅在 JSON Secret 未设置时读取 |
    | `CHATFLOWS_EMAIL` / `CHATFLOWS_PASSWORD` | 兼容旧配置：单个 ChatflowsAI 账号；仅在 JSON Secret 未设置时读取 |
@@ -36,9 +36,9 @@
 
    每个数组项最多放一个轻享账号和一个 ChatflowsAI 账号，脚本按数组顺序执行，同一项内先轻享、后 ChatflowsAI；可省略不需要的站点。最多配置 8 个站点账号。JSON Secret 非空时会覆盖旧的单账号 Secrets；不设置 JSON Secret 时继续读取旧 Secrets。没有配置账号的站点会被跳过。
 
-   每个已配置账号完成后，脚本会在下一个账号开始前随机等待 20–30 分钟，最后一个账号后不等待。最多 8 个账号时最长有 7 次等待（3.5 小时）；工作流超时设为 6 小时。所有站点共用同一个 Mihomo/WARP 出口，不会为每个账号分配独立 IP。
+   每个已配置账号完成后，脚本会在下一个账号开始前随机等待 20–30 分钟，最后一个账号后不等待。最多 8 个账号时最长有 7 次等待（3.5 小时）；工作流超时设为 6 小时。所有站点共用同一个 WARP 出口，不会为每个账号分配独立 IP。
 
-   `CLASH_CONFIG` 缺失、配置无效或代理健康检查失败时，工作流会停止，不会回退到直连。该专用流程及企业微信通知都通过本机代理 `127.0.0.1:7897` 发送。
+   `WARP_CONFIG_JSON` 通常只有几 KB，不需要把 400KB 以上的 FlClash/Mihomo YAML 放进 Secret。脚本不会在每次定时运行时重复注册新设备；WARP 启动或健康检查失败时会停止，不会回退到直连。签到请求和企业微信通知都通过本机代理 `127.0.0.1:7897` 发送。
 
 3. 在企业微信支持群机器人的群中添加机器人，复制形如
    `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...` 的地址。
@@ -58,7 +58,7 @@ GitHub 定时执行可能延迟；首次使用 fork 时需要在 Actions 页面�
 
 每个账号执行顺序：检查配置 → 登录 → 查询状态 → 必要时提交一次签到 → 回读确认。账号失败后仍继续处理后续账号；账号之间按上述时长随机等待，全部处理后统一发送一条企业微信通知。
 提交超时、HTTP 错误或服务端拒绝后，仍尝试回读状态；本轮不重复提交签到。
-每个账号使用独立的 HTTP 客户端和 Token，登录均使用本站的 `/api/v1/auth/login`。所有请求显式经过本机 Mihomo 代理和 `CLASH_CONFIG` 中配置的出口；代理启动失败会阻止凭据请求。
+每个账号使用独立的 HTTP 客户端和 Token，登录均使用本站的 `/api/v1/auth/login`。所有请求显式经过本机 `usque` WARP HTTP 代理；代理启动失败会阻止凭据请求。
 
 | 站点 | 查询状态 | 提交签到 | 确认方式 |
 |---|---|---|---|
@@ -92,13 +92,13 @@ runner 无法启动、检出失败或任务被强制取消时，Python 通知步
 
 ## 安全改动
 
-- 专用入口固定两站域名及各自的三个 API 路径，拒绝所有 HTTP 重定向并验证 HTTPS 证书；仅使用工作流显式传入的本机 Mihomo 代理，不读取隐式代理设置。
+- 专用入口固定两站域名及各自的三个 API 路径，拒绝所有 HTTP 重定向并验证 HTTPS 证书；仅使用工作流显式传入的本机 usque WARP 代理，不读取隐式代理设置。
 - 每个账号各自创建客户端，认证头和 Cookie 不会混用；企微另用独立客户端，仅允许官方 `qyapi.weixin.qq.com` HTTPS 群机器人地址。
 - 通用 HTTP 客户端拒绝跨域、换端口及 HTTPS 降级跳转，也拒绝绑定账号向其他站点的绝对 URL 发请求。
 - 通用接口正文日志默认关闭；凭据整体隐藏，邮箱也会脱敏。专用入口的公开日志只输出预先定义的结果信息，账户标识仅写入企微通知。
 - 所有运行账号状态停止从 Actions Cache 恢复或上传；通用工作流结束时清理凭据文件与浏览器状态。
 - 工作流设为 `contents: read`，checkout 不持久化 GitHub 凭据，第三方 Actions 固定到提交 SHA。
-- 签到入口只用 Python 标准库；专用工作流另外安装固定版本的 PyYAML 来解析代理配置，并下载固定版本的 Mihomo、校验 SHA-256。通用工作流使用锁定依赖及固定 uv 版本。
+- 签到入口和 WARP 启动脚本不需要第三方 Python 包；专用工作流下载固定版本的 usque 并校验 SHA-256。通用工作流使用锁定依赖及固定 uv 版本。
 
 ### 从旧工作流迁移
 
@@ -125,5 +125,5 @@ GitHub Actions 执行编译与测试验收，本机也可运行离线检查。�
 
 ## 资源
 
-专用工作流在 GitHub runner 上临时运行 Python 和 Mihomo，结束后停止代理，不需要自行租服务器。
+专用工作流在 GitHub runner 上临时运行 Python 和 usque，结束后停止代理，不需要自行租服务器。
 20–30 分钟的账号间等待也会占用 Actions 运行时间；8 个账号每轮约需 140–210 分钟等待，另加网络请求和安装时间。Actions 额度以你的 GitHub 套餐为准。
