@@ -1,4 +1,4 @@
-name: 轻享AI与ChatflowsAI签到及企业微信通知
+name: 轻享AI与ChatflowsAI多账号签到及企业微信通知
 
 on:
   schedule:
@@ -16,14 +16,29 @@ concurrency:
 jobs:
   checkin:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 360
     steps:
       - name: 检出固定版本的工作流依赖
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: 按站点配置登录、签到、回读并汇总通知
+      - name: 设置 Python 与 YAML 解析器
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: 安装固定版本的 YAML 解析器
+        run: python -m pip install --disable-pip-version-check --no-input PyYAML==6.0.3
+      - name: 启动并检查 WARP 代理
+        id: setup_proxy
         env:
+          CLASH_CONFIG: ${{ secrets.CLASH_CONFIG }}
+          CLASH_DNS_MODE: system
+          PROXY_REQUIRED: 'true'
+        run: bash ci/setup_proxy.sh
+      - name: 按账号顺序签到、回读并汇总通知
+        env:
+          CHECKIN_ACCOUNTS_JSON: ${{ secrets.CHECKIN_ACCOUNTS_JSON }}
+          CHECKIN_PROXY: http://127.0.0.1:7897
           QINGXIANG_EMAIL: ${{ secrets.QINGXIANG_EMAIL }}
           QINGXIANG_PASSWORD: ${{ secrets.QINGXIANG_PASSWORD }}
           CHATFLOWS_EMAIL: ${{ secrets.CHATFLOWS_EMAIL }}
@@ -31,5 +46,7 @@ jobs:
           WECOM_WEBHOOK_URL: ${{ secrets.WECOM_WEBHOOK_URL }}
           PYTHONIOENCODING: utf-8
           PYTHONDONTWRITEBYTECODE: '1'
-        # Ubuntu runner 自带 Python 3；只用标准库，不安装浏览器、代理或第三方包。
         run: python3 qingxiang_checkin.py
+      - name: 停止 WARP 代理
+        if: always()
+        run: bash ci/stop_proxy.sh

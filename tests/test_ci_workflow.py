@@ -166,10 +166,30 @@ def test_ci_cleanup_removes_credentials_but_preserves_code_and_report(tmp_path):
 def test_qingxiang_workflow_only_exposes_required_secrets_to_execution():
     yaml = pytest.importorskip("yaml")
     workflow = yaml.safe_load((WORKFLOW.parent / "qingxiang_checkin.yml").read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["checkin"]["steps"]
-    assert len(steps) == 2
-    assert "env" not in steps[0]
-    assert set(k for k in steps[1]["env"] if not k.startswith("PYTHON")) == {
-        "QINGXIANG_EMAIL", "QINGXIANG_PASSWORD", "CHATFLOWS_EMAIL", "CHATFLOWS_PASSWORD", "WECOM_WEBHOOK_URL",
+    job = workflow["jobs"]["checkin"]
+    steps = {step.get("id", step["name"]): step for step in job["steps"]}
+    assert job["timeout-minutes"] == 360
+    assert steps["checkout"]["with"]["persist-credentials"] is False
+    assert steps["setup_proxy"]["env"] == {
+        "CLASH_CONFIG": "${{ secrets.CLASH_CONFIG }}",
+        "CLASH_DNS_MODE": "system",
+        "PROXY_REQUIRED": "true",
     }
-    assert "cache" not in str(steps).lower()
+    checkin_env = steps["按账号顺序签到、回读并汇总通知"]["env"]
+    assert set(k for k in checkin_env if not k.startswith("PYTHON")) == {
+        "CHECKIN_ACCOUNTS_JSON", "CHECKIN_PROXY", "QINGXIANG_EMAIL", "QINGXIANG_PASSWORD",
+        "CHATFLOWS_EMAIL", "CHATFLOWS_PASSWORD", "WECOM_WEBHOOK_URL",
+    }
+    assert checkin_env["CHECKIN_ACCOUNTS_JSON"] == "${{ secrets.CHECKIN_ACCOUNTS_JSON }}"
+    assert checkin_env["CHECKIN_PROXY"] == "http://127.0.0.1:7897"
+    assert steps["停止 WARP 代理"]["if"] == "always()"
+    assert "cache" not in str(job).lower()
+
+
+@pytest.mark.parametrize(("required", "expected"), [("true", 1), ("false", 0)])
+def test_proxy_setup_requires_config_only_when_proxy_is_required(required, expected):
+    env = {"PATH": os.environ.get("PATH", ""), "PROXY_REQUIRED": required, "CLASH_CONFIG": ""}
+    completed = subprocess.run(["bash", "ci/setup_proxy.sh"], cwd=WORKFLOW.parents[2], env=env,
+                               capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert completed.returncode == expected
+    assert "未设置 Secret CLASH_CONFIG" in completed.stdout

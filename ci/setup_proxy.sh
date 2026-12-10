@@ -65,8 +65,7 @@ give_up() {
 
 # ---- 1. 未配置则跳过 ----
 if [ -z "${CLASH_CONFIG:-}" ]; then
-  log "未设置 Secret CLASH_CONFIG，跳过代理启动；账号仍按原代理配置执行，不会自动改为直连。"
-  exit 0
+  give_up "未设置 Secret CLASH_CONFIG"
 fi
 
 mkdir -p "${WORK_DIR}"

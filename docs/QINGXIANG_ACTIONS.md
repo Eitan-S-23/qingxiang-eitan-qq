@@ -4,8 +4,7 @@
 
 本分支基于 `TheFloodDragon/auto-checkin` 的提交
 `68bdeb934715f45cb9528a243c99bcb73735c0e8` 改进，保留 MIT 许可证。
-双站专用入口为根目录 `qingxiang_checkin.py`，只需要 Python 3.11 或更新版本的标准库。
-GitHub 托管的 Ubuntu runner 已有 Python，无需常驻服务器、浏览器、代理、模型 API Key 或付费打码服务。
+双站专用入口为根目录 `qingxiang_checkin.py`。GitHub Actions 使用 Python 3.11、仓库内的 Mihomo 启动脚本和固定版本的 PyYAML 解析 WARP 配置；不需要浏览器、模型 API Key 或付费打码服务。
 
 ## 配置与启用
 
@@ -15,21 +14,37 @@ GitHub 托管的 Ubuntu runner 已有 Python，无需常驻服务器、浏览器
 
    | Secret 名称 | 内容 |
    |---|---|
-    | `QINGXIANG_EMAIL` | 轻享AI登录邮箱；与下项配齐时执行轻享签到 |
-    | `QINGXIANG_PASSWORD` | 轻享AI登录密码 |
-    | `CHATFLOWS_EMAIL` | ChatflowsAI 登录邮箱；与下项配齐时执行 ChatflowsAI 签到 |
-    | `CHATFLOWS_PASSWORD` | ChatflowsAI 登录密码 |
-    | `WECOM_WEBHOOK_URL` | 两站共用的企业微信群机器人完整 webhook URL |
+   | `CLASH_CONFIG` | 必填：WARP 仓库导出的 Mihomo/Clash YAML 完整内容 |
+   | `CHECKIN_ACCOUNTS_JSON` | 可选：多组轻享AI / ChatflowsAI 账号的 JSON 数组 |
+   | `QINGXIANG_EMAIL` / `QINGXIANG_PASSWORD` | 兼容旧配置：单个轻享AI账号；仅在 JSON Secret 未设置时读取 |
+   | `CHATFLOWS_EMAIL` / `CHATFLOWS_PASSWORD` | 兼容旧配置：单个 ChatflowsAI 账号；仅在 JSON Secret 未设置时读取 |
+   | `WECOM_WEBHOOK_URL` | 已配置账号共用的企业微信群机器人完整 webhook URL |
 
-    两站分别判断：账号和密码均非空才执行。未配置或只配置一项的站点会标记为“已跳过”，不计失败。
-    两站均未配齐时正常结束、不发送企微通知，也不要求配置 webhook。
-    只想签到其中一站时，仅配置该站的一对 Secrets 和 `WECOM_WEBHOOK_URL` 即可。
+   `CHECKIN_ACCOUNTS_JSON` 示例（把真实内容放在 Secret 中，不要提交到仓库）：
+
+   ```json
+   [
+     {
+       "qingxiang": { "email": "qx-one@example.com", "password": "轻享密码" },
+       "chatflows": { "email": "chat-one@example.com", "password": "Chatflows密码" }
+     },
+     {
+       "qingxiang": { "email": "qx-two@example.com", "password": "另一个轻享密码" }
+     }
+   ]
+   ```
+
+   每个数组项最多放一个轻享账号和一个 ChatflowsAI 账号，脚本按数组顺序执行，同一项内先轻享、后 ChatflowsAI；可省略不需要的站点。最多配置 8 个站点账号。JSON Secret 非空时会覆盖旧的单账号 Secrets；不设置 JSON Secret 时继续读取旧 Secrets。没有配置账号的站点会被跳过。
+
+   每个已配置账号完成后，脚本会在下一个账号开始前随机等待 20–30 分钟，最后一个账号后不等待。最多 8 个账号时最长有 7 次等待（3.5 小时）；工作流超时设为 6 小时。所有站点共用同一个 Mihomo/WARP 出口，不会为每个账号分配独立 IP。
+
+   `CLASH_CONFIG` 缺失、配置无效或代理健康检查失败时，工作流会停止，不会回退到直连。该专用流程及企业微信通知都通过本机代理 `127.0.0.1:7897` 发送。
 
 3. 在企业微信支持群机器人的群中添加机器人，复制形如
    `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...` 的地址。
    这是群机器人 webhook，不是企业应用的 CorpID/Secret；机器人地址本身就是凭据。
-4. 打开仓库 **Actions → 轻享AI与ChatflowsAI签到及企业微信通知 → Run workflow**，手动执行一次。
-   核对 Actions 摘要、群内通知和已配置站点的签到状态。
+4. 打开仓库 **Actions → 轻享AI与ChatflowsAI多账号签到及企业微信通知 → Run workflow**，手动执行一次。
+   核对 Actions 摘要、群内通知和每个已配置账号的签到状态。
 5. 当前 cron 为 `48 */7 * * *`，每天北京时间 **05:48、08:48、15:48、22:48** 执行。
    每轮有已配置站点就发送一条汇总通知；已签到的站点只查询，不重复提交。
 
@@ -41,10 +56,9 @@ GitHub 定时执行可能延迟；首次使用 fork 时需要在 Actions 页面�
 每轮使用邮箱密码登录，访问 Token 只在内存里使用；不读取浏览器登录态、不把 Token 写入文件、缓存或构建产物。
 脚本不需要 `ACCOUNTS` Secret，不需要 `sk-...` 模型调用密钥。
 
-每站执行顺序：检查配置 → 登录 → 查询状态 → 必要时提交一次签到 → 回读确认。
-一个站点登录或签到失败仍继续处理另一站，全部处理后统一发送一条企业微信通知。
+每个账号执行顺序：检查配置 → 登录 → 查询状态 → 必要时提交一次签到 → 回读确认。账号失败后仍继续处理后续账号；账号之间按上述时长随机等待，全部处理后统一发送一条企业微信通知。
 提交超时、HTTP 错误或服务端拒绝后，仍尝试回读状态；本轮不重复提交签到。
-两站使用独立的 HTTP 客户端和 Token，登录均使用本站的 `/api/v1/auth/login`。
+每个账号使用独立的 HTTP 客户端和 Token，登录均使用本站的 `/api/v1/auth/login`。所有请求显式经过本机 Mihomo 代理和 `CLASH_CONFIG` 中配置的出口；代理启动失败会阻止凭据请求。
 
 | 站点 | 查询状态 | 提交签到 | 确认方式 |
 |---|---|---|---|
@@ -54,7 +68,7 @@ GitHub 定时执行可能延迟；首次使用 fork 时需要在 Actions 页面�
 ChatflowsAI 的自定义菜单实际嵌入 `/checkin/` 页面。脚本使用它的独立接口，以站点返回的签到周期为准，
 不把本机日期当作是否已签到的依据。回读跨越周期时报告未确认，留待后续运行重新查询。
 
-企业微信通知包含北京时间、各站点名称、账户标识、签到结果、有效数值格式的奖励/余额及 Actions 运行链接。
+企业微信通知包含北京时间、各站点名称、每个账户的标识、签到结果、有效数值格式的奖励/余额及 Actions 运行链接。
 账户优先显示登录响应中的邮箱，其次使用已配置的登录邮箱；没有邮箱时显示响应中的账户名，最后回退到已配置的账号标识。
 即使登录失败，通知也会使用已配置账号标识。没有配置的站点在汇总中标为“已跳过”。
 轻享奖励按美元显示；ChatflowsAI 按页面的“额度”显示，奖励读取签到响应的 `amount`，余额读取回读状态。
@@ -72,13 +86,13 @@ Secrets 的值不会因为仓库公开而直接对外展示，但读取 Secrets 
 请仅在 Actions Secrets 中配置登录邮箱、密码和 webhook，不要把它们提交到源码或填写到普通 Variables 中。
 
 账号要求验证码或二次验证时，脚本会报告需要处理，无法保证这些账号全自动运行。
-GitHub runner 被站点拒绝访问时会失败并尽可能通知，不会自动切换到未知代理。
+GitHub runner 或 WARP 出口被站点拒绝访问时会失败并尽可能通知，不会自动切换到未知代理。
 自动验证仅使用虚构账号、模拟响应及 GitHub runner 上的回环 HTTP 服务，不读取真实 Secrets，不能代替账号实测。
 runner 无法启动、检出失败或任务被强制取消时，Python 通知步骤可能没有机会执行；这类故障需查看 GitHub Actions 自身通知。
 
 ## 安全改动
 
-- 专用入口固定两站域名及各自的三个 API 路径，拒绝所有 HTTP 重定向，验证 HTTPS 证书，不读取隐式代理设置。
+- 专用入口固定两站域名及各自的三个 API 路径，拒绝所有 HTTP 重定向并验证 HTTPS 证书；仅使用工作流显式传入的本机 Mihomo 代理，不读取隐式代理设置。
 - 两站各自创建客户端，认证头和 Cookie 不会混用；企微使用第三个独立客户端，仅允许官方 `qyapi.weixin.qq.com` HTTPS 群机器人地址。
 - 通用 HTTP 客户端拒绝跨域、换端口及 HTTPS 降级跳转，也拒绝绑定账号向其他站点的绝对 URL 发请求。
 - 通用接口正文日志默认关闭；凭据整体隐藏，邮箱也会脱敏。专用入口的公开日志只输出预先定义的结果信息，账户标识仅写入企微通知。

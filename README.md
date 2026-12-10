@@ -2,18 +2,18 @@
 
 本分支基于 [TheFloodDragon/auto-checkin](https://github.com/TheFloodDragon/auto-checkin) 改进。
 针对 `https://gogo.aiqingxiang.xyz/check-in` 和 `https://ai.chatflowsai.com/custom/daily-checkin`
-提供只用 Python 标准库的 GitHub Actions 工作流，
+提供 GitHub Actions 专用签到工作流，
 并修复原框架的凭据缓存、跨域请求及日志隐私问题。
 
 **先看 [双站签到配置与通知说明](docs/QINGXIANG_ACTIONS.md)。**
-轻享使用 `QINGXIANG_EMAIL` / `QINGXIANG_PASSWORD`，ChatflowsAI 使用 `CHATFLOWS_EMAIL` / `CHATFLOWS_PASSWORD`。
-配齐哪一站的邮箱和密码就执行哪一站；缺少任意一项则跳过，两站均未配齐时正常结束且不发通知。
-设置共用的 `WECOM_WEBHOOK_URL` 后运行「轻享AI与ChatflowsAI签到及企业微信通知」。
+专用流程支持多个轻享AI和 ChatflowsAI 账号，使用 `CHECKIN_ACCOUNTS_JSON` Secret 配置；旧的单账号 Secrets 仍兼容。
+账号之间随机等待 20–30 分钟，所有账号共用 `CLASH_CONFIG` 中的 WARP 出口。运行前需配置 WARP 和企业微信 webhook。
+运行「轻享AI与ChatflowsAI多账号签到及企业微信通知」。
 当前定时为每天北京时间 05:48、08:48、15:48、22:48。
 
 专用入口：[`qingxiang_checkin.py`](qingxiang_checkin.py)；
 工作流：[`.github/workflows/qingxiang_checkin.yml`](.github/workflows/qingxiang_checkin.yml)。
-邮箱密码每轮登录，Token 只留在内存；签到后回读确认。单站失败仍继续另一站，最后发一条企微汇总。
+邮箱密码每轮登录，Token 只留在内存；签到后回读确认。单账号失败仍继续后续账号，最后发一条企微汇总。
 通知按站点标明账户邮箱（无邮箱则账户名）、结果及奖励/余额；账号标识和金额不进入公开日志或摘要。
 实际签到失败或企微通知失败会使任务失败，未配置站点的跳过不算失败。
 

@@ -5,23 +5,30 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import ssl
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from http.cookiejar import CookieJar
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 from zoneinfo import ZoneInfo
 
 LOGIN_PATH = "/api/v1/auth/login"
 MAX_RESPONSE_BYTES = 1024 * 1024
 TIMEOUT = 20
+MAX_ACCOUNTS_JSON_BYTES = 48 * 1024
+MAX_CONFIGURED_ACCOUNTS = 8
+MIN_ACCOUNT_DELAY_SECONDS = 20 * 60
+MAX_ACCOUNT_DELAY_SECONDS = 30 * 60
+LOCAL_PROXY_URL = "http://127.0.0.1:7897"
 
 
 @dataclass(frozen=True)
@@ -60,10 +67,29 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise RequestError("服务器要求跳转；为保护凭据已拒绝，请检查站点地址")
 
 
-def new_opener() -> urllib.request.OpenerDirector:
+def validate_proxy_url(proxy_url: str) -> str:
+    if not proxy_url:
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(proxy_url)
+        valid = (
+            parts.scheme == "http" and parts.hostname == "127.0.0.1" and parts.port == 7897
+            and parts.username is None and parts.password is None and not parts.path
+            and not parts.query and not parts.fragment
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise SafeError("CHECKIN_PROXY 仅允许本机 Mihomo 代理地址")
+    return proxy_url
+
+
+def new_opener(proxy_url: str = "") -> urllib.request.OpenerDirector:
+    proxy_url = validate_proxy_url(proxy_url)
+    proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else {}
     return urllib.request.build_opener(
         NoRedirect(),
-        urllib.request.ProxyHandler({}),
+        urllib.request.ProxyHandler(proxies),
         urllib.request.HTTPSHandler(context=ssl.create_default_context()),
         urllib.request.HTTPCookieProcessor(CookieJar()),
     )
@@ -100,9 +126,9 @@ def request_json(opener, url: str, *, method: str = "GET", body=None, headers=No
 
 
 class SiteClient:
-    def __init__(self, site: Site = QINGXIANG):
+    def __init__(self, site: Site = QINGXIANG, proxy_url: str = ""):
         self.site = site
-        self.opener = new_opener()
+        self.opener = new_opener(proxy_url)
         self.token = ""
         self.account = ""
 
@@ -152,6 +178,13 @@ class SiteResult:
     account: str = ""
 
 
+@dataclass(frozen=True)
+class LoginAccount:
+    site: Site
+    email: str
+    password: str
+
+
 def account_text(value: Any) -> str:
     """Only selected identity fields may enter private notifications, on a single line."""
     return " ".join(value.split())[:254] if isinstance(value, str) else ""
@@ -181,6 +214,62 @@ def amount(value: Any) -> Decimal | None:
         return number if number.is_finite() and 0 <= number <= Decimal("1e12") else None
     except (InvalidOperation, ValueError):
         return None
+
+
+def load_accounts(env: Mapping[str, str]) -> tuple[list[LoginAccount], dict[str, str]]:
+    """Read a paired JSON secret, or fall back to the legacy one-account secrets."""
+    raw = env.get("CHECKIN_ACCOUNTS_JSON", "")
+    try:
+        if len(raw.encode("utf-8")) > MAX_ACCOUNTS_JSON_BYTES:
+            raise SafeError("CHECKIN_ACCOUNTS_JSON 超过 GitHub Actions Secret 大小限制")
+    except UnicodeError:
+        raise SafeError("CHECKIN_ACCOUNTS_JSON 不是有效的文本配置") from None
+    if raw.strip():
+        try:
+            pairs = json.loads(raw)
+        except (ValueError, UnicodeError, RecursionError):
+            raise SafeError("CHECKIN_ACCOUNTS_JSON 不是有效的 JSON 配置") from None
+        if not isinstance(pairs, list):
+            raise SafeError("CHECKIN_ACCOUNTS_JSON 顶层必须是数组")
+
+        accounts: list[LoginAccount] = []
+        for pair in pairs:
+            if not isinstance(pair, dict) or not pair or set(pair) - {site.key for site in SITES}:
+                raise SafeError("CHECKIN_ACCOUNTS_JSON 每项只能包含 qingxiang 和 chatflows 账号")
+            for site in SITES:
+                if site.key not in pair:
+                    continue
+                credentials = pair[site.key]
+                if not isinstance(credentials, dict) or set(credentials) != {"email", "password"}:
+                    raise SafeError("CHECKIN_ACCOUNTS_JSON 账号必须包含 email 和 password")
+                email, password = credentials["email"], credentials["password"]
+                if (
+                    not isinstance(email, str) or not isinstance(password, str)
+                    or not email.strip() or len(email) > 320 or any(ord(char) < 32 for char in email)
+                    or not password or len(password) > 4096
+                ):
+                    raise SafeError("CHECKIN_ACCOUNTS_JSON 包含空白或超长账号凭据")
+                accounts.append(LoginAccount(site, email.strip(), password))
+                if len(accounts) > MAX_CONFIGURED_ACCOUNTS:
+                    raise SafeError("CHECKIN_ACCOUNTS_JSON 最多支持 8 个站点账号")
+
+        configured_sites = {account.site.key for account in accounts}
+        skipped = {
+            site.key: f"已跳过：CHECKIN_ACCOUNTS_JSON 中未配置{site.name}账号"
+            for site in SITES if site.key not in configured_sites
+        }
+        return accounts, skipped
+
+    accounts = []
+    skipped = {}
+    for site in SITES:
+        email, password = env.get(site.email_env, "").strip(), env.get(site.password_env, "")
+        missing = [name for name, value in ((site.email_env, email), (site.password_env, password)) if not value]
+        if missing:
+            skipped[site.key] = "已跳过：未配置 " + " / ".join(missing)
+        else:
+            accounts.append(LoginAccount(site, email, password))
+    return accounts, skipped
 
 
 def read_status(client) -> dict[str, Any]:
@@ -284,11 +373,11 @@ def validate_webhook(url: str) -> str:
     return url
 
 
-def send_wecom(webhook: str, text: str) -> None:
+def send_wecom(webhook: str, text: str, proxy_url: str = "") -> None:
     validate_webhook(webhook)
     # Separate opener: no site Authorization header or login cookies can reach WeCom.
     response = request_json(
-        new_opener(), webhook, method="POST",
+        new_opener(proxy_url), webhook, method="POST",
         body={"msgtype": "text", "text": {"content": text}},
     )
     if type(response.get("errcode")) is not int or response["errcode"] != 0:
@@ -327,28 +416,46 @@ def render(results: list[SiteResult], link: str = "", *, include_private: bool =
 def main(env: Mapping[str, str] | None = None) -> int:
     env = os.environ if env is None else env
     results: list[SiteResult] = []
+    proxy_url = ""
+    proxy_error = False
+    try:
+        proxy_url = validate_proxy_url(env.get("CHECKIN_PROXY", "").strip())
+    except SafeError as exc:
+        results = [SiteResult(site, Result("failed", str(exc))) for site in SITES]
+        proxy_error = True
+    try:
+        accounts, skipped = load_accounts(env)
+    except SafeError as exc:
+        results = [SiteResult(site, Result("failed", str(exc))) for site in SITES]
+        accounts, skipped = [], {}
+    if proxy_error:
+        accounts, skipped = [], {}
+
+    for index, account_config in enumerate(accounts):
+        if index:
+            delay = random.randint(MIN_ACCOUNT_DELAY_SECONDS, MAX_ACCOUNT_DELAY_SECONDS)
+            print(f"账号间随机等待 {delay // 60} 分钟", flush=True)
+            time.sleep(delay)
+        client = None
+        account = account_label({}, account_config.email)
+        try:
+            client = SiteClient(account_config.site, proxy_url)
+            client.account = account
+            result = check_in(client, account_config.email, account_config.password)
+        except SafeError as exc:
+            result = Result("failed", str(exc))
+        except Exception:
+            # Raw exceptions can include credentials or server echoes.
+            result = Result("failed", "运行发生内部错误，已隐藏可能包含凭据的诊断信息")
+        finally:
+            if client is not None:
+                account = client.account
+                client.token = ""
+        results.append(SiteResult(account_config.site, result, account))
+
     for site in SITES:
-        email, password = env.get(site.email_env, "").strip(), env.get(site.password_env, "")
-        account = account_label({}, email) if email else ""
-        missing = [name for name, value in ((site.email_env, email), (site.password_env, password)) if not value]
-        if missing:
-            result = Result("skipped", "已跳过：未配置 " + " / ".join(missing))
-        else:
-            client = None
-            try:
-                client = SiteClient(site)
-                client.account = account
-                result = check_in(client, email, password)
-            except SafeError as exc:
-                result = Result("failed", str(exc))
-            except Exception:
-                # Raw exceptions can include credentials or server echoes.
-                result = Result("failed", "运行发生内部错误，已隐藏可能包含凭据的诊断信息")
-            finally:
-                if client is not None:
-                    account = client.account
-                    client.token = ""
-        results.append(SiteResult(site, result, account))
+        if site.key in skipped:
+            results.append(SiteResult(site, Result("skipped", skipped[site.key])))
 
     link = run_link(env)
     public_text = render(results, link)
@@ -357,17 +464,20 @@ def main(env: Mapping[str, str] | None = None) -> int:
     notified = not notification_needed
     notification = "企业微信：无需通知（没有配置完整的站点）"
     if notification_needed:
-        try:
-            webhook = env.get("WECOM_WEBHOOK_URL", "").strip()
-            send_wecom(webhook, render(results, link, include_private=True))
-            notified = True
-            notification = "企业微信：已确认接收"
-        except SafeError as exc:
-            notification = "企业微信：未确认接收"
-            print(str(exc), flush=True)
-        except Exception:
-            notification = "企业微信：未确认接收"
-            print("企业微信通知失败；为保护 webhook 密钥，未输出请求地址或响应正文", flush=True)
+        if proxy_error:
+            notification = "企业微信：未发送（代理配置无效）"
+        else:
+            try:
+                webhook = env.get("WECOM_WEBHOOK_URL", "").strip()
+                send_wecom(webhook, render(results, link, include_private=True), proxy_url)
+                notified = True
+                notification = "企业微信：已确认接收"
+            except SafeError as exc:
+                notification = "企业微信：未确认接收"
+                print(str(exc), flush=True)
+            except Exception:
+                notification = "企业微信：未确认接收"
+                print("企业微信通知失败；为保护 webhook 密钥，未输出请求地址或响应正文", flush=True)
     print(notification, flush=True)
     summary = env.get("GITHUB_STEP_SUMMARY", "")
     summary_ok = True

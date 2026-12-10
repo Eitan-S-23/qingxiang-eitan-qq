@@ -3,13 +3,13 @@
 import contextlib
 import io
 import json
-from pathlib import Path
 import tempfile
 import threading
 import unittest
 from dataclasses import replace
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import qingxiang_checkin as app
@@ -139,6 +139,109 @@ class ProtocolTests(unittest.TestCase):
         for value in [FAKE_TOKEN, "NaN", "Infinity", "1e9999999", True, -1, {}, "9" * 100]:
             self.assertIsNone(app.amount(value))
         self.assertEqual(app.amount("0.0001"), Decimal("0.0001"))
+
+
+class AccountConfigurationTests(unittest.TestCase):
+    def test_json_accounts_preserve_pair_and_site_order(self):
+        raw = json.dumps([
+            {
+                "qingxiang": {"email": "qx-one@example.invalid", "password": "qx-secret-one"},
+                "chatflows": {"email": "chat-one@example.invalid", "password": "chat-secret-one"},
+            },
+            {"qingxiang": {"email": "qx-two@example.invalid", "password": "qx-secret-two"}},
+        ])
+        accounts, skipped = app.load_accounts({"CHECKIN_ACCOUNTS_JSON": raw})
+        self.assertEqual(
+            [(account.site.key, account.email) for account in accounts],
+            [("qingxiang", "qx-one@example.invalid"), ("chatflows", "chat-one@example.invalid"),
+             ("qingxiang", "qx-two@example.invalid")],
+        )
+        self.assertEqual(skipped, {})
+
+    def test_json_secret_overrides_legacy_secrets_and_legacy_is_fallback(self):
+        legacy = {"QINGXIANG_EMAIL": FAKE_EMAIL, "QINGXIANG_PASSWORD": FAKE_PASSWORD}
+        accounts, skipped = app.load_accounts(legacy)
+        self.assertEqual([(a.site.key, a.email) for a in accounts], [("qingxiang", FAKE_EMAIL)])
+        self.assertIn("chatflows", skipped)
+
+        accounts, skipped = app.load_accounts({
+            **legacy,
+            "CHECKIN_ACCOUNTS_JSON": '[{"chatflows":{"email":"chat@example.invalid","password":"secret"}}]',
+        })
+        self.assertEqual([(a.site.key, a.email) for a in accounts], [("chatflows", "chat@example.invalid")])
+        self.assertIn("qingxiang", skipped)
+
+    def test_malformed_or_oversized_json_fails_without_echoing_credentials(self):
+        malformed = [
+            "not-json",
+            "{}",
+            '[{"qingxiang":{"email":"person@example.invalid","password":"secret","extra":"x"}}]',
+            json.dumps([{"qingxiang": {"email": "person@example.invalid", "password": "secret"}}] * 5
+                       + [{"chatflows": {"email": "chat@example.invalid", "password": "secret"}}] * 4),
+        ]
+        malformed.append(" " * (app.MAX_ACCOUNTS_JSON_BYTES + 1))
+        for raw in malformed:
+            with self.subTest(length=len(raw)), self.assertRaises(app.SafeError) as caught:
+                app.load_accounts({"CHECKIN_ACCOUNTS_JSON": raw})
+            self.assertNotIn("secret", str(caught.exception))
+
+    def test_only_local_mihomo_proxy_is_accepted(self):
+        self.assertEqual(app.validate_proxy_url(app.LOCAL_PROXY_URL), app.LOCAL_PROXY_URL)
+        proxy_handler = object()
+        with (
+            patch.object(app.urllib.request, "ProxyHandler", return_value=proxy_handler) as proxy_factory,
+            patch.object(app.urllib.request, "build_opener") as build_opener,
+        ):
+            app.new_opener(app.LOCAL_PROXY_URL)
+        proxy_factory.assert_called_once_with({"http": app.LOCAL_PROXY_URL, "https": app.LOCAL_PROXY_URL})
+        self.assertIn(proxy_handler, build_opener.call_args.args)
+        for proxy in ["http://example.invalid:7897", "socks5://127.0.0.1:7897", "http://127.0.0.1:7898",
+                      "http://user:password@127.0.0.1:7897"]:
+            with self.subTest(proxy=proxy), self.assertRaises(app.SafeError):
+                app.validate_proxy_url(proxy)
+
+    def test_main_waits_randomly_between_configured_accounts_in_json_order(self):
+        raw = json.dumps([
+            {
+                "qingxiang": {"email": "qx-one@example.invalid", "password": "qx-secret-one"},
+                "chatflows": {"email": "chat-one@example.invalid", "password": "chat-secret-one"},
+            },
+            {"qingxiang": {"email": "qx-two@example.invalid", "password": "qx-secret-two"}},
+        ])
+        env = {"CHECKIN_ACCOUNTS_JSON": raw, "CHECKIN_PROXY": app.LOCAL_PROXY_URL,
+               "WECOM_WEBHOOK_URL": FAKE_WEBHOOK}
+        with (
+            patch.object(app, "SiteClient", side_effect=lambda site, _proxy: FakeClient([], site)) as clients,
+            patch.object(app, "check_in", return_value=app.Result("success", "签到成功")) as check,
+            patch.object(app.random, "randint", side_effect=[1200, 1800]) as randint,
+            patch.object(app.time, "sleep") as sleep,
+            patch.object(app, "send_wecom") as send,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(app.main(env), 0)
+        self.assertEqual([call.args[0].key for call in clients.call_args_list],
+                         ["qingxiang", "chatflows", "qingxiang"])
+        self.assertEqual([call.args[1] for call in check.call_args_list],
+                         ["qx-one@example.invalid", "chat-one@example.invalid", "qx-two@example.invalid"])
+        self.assertEqual(randint.call_args_list, [((1200, 1800),), ((1200, 1800),)])
+        self.assertEqual(sleep.call_args_list, [((1200,),), ((1800,),)])
+        self.assertEqual(send.call_count, 1)
+        for secret in ["qx-secret-one", "chat-secret-one", "qx-secret-two"]:
+            self.assertNotIn(secret, output.getvalue() + send.call_args.args[1])
+
+    def test_invalid_proxy_fails_closed_without_login_or_notification(self):
+        env = {"CHECKIN_PROXY": "http://attacker.invalid:7897", "QINGXIANG_EMAIL": FAKE_EMAIL,
+               "QINGXIANG_PASSWORD": FAKE_PASSWORD, "WECOM_WEBHOOK_URL": FAKE_WEBHOOK}
+        with (
+            patch.object(app, "SiteClient") as client,
+            patch.object(app, "send_wecom") as send,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(app.main(env), 1)
+        client.assert_not_called()
+        send.assert_not_called()
+        self.assertNotIn(FAKE_EMAIL, output.getvalue())
+        self.assertNotIn(FAKE_PASSWORD, output.getvalue())
 
 
 class ChatflowsProtocolTests(unittest.TestCase):
@@ -366,10 +469,14 @@ class MultiSiteTests(unittest.TestCase):
                     if mask == 3:
                         expected.append(site)
                 with self.subTest(qingxiang=q_mask, chatflows=c_mask):
-                    with patch.object(app, "SiteClient", side_effect=lambda site: FakeClient([], site)) as clients:
-                        with patch.object(app, "check_in", return_value=app.Result("success", "签到成功")) as check:
-                            with patch.object(app, "send_wecom") as send, contextlib.redirect_stdout(io.StringIO()):
-                                self.assertEqual(app.main(env), 0)
+                    with (
+                        patch.object(app, "SiteClient", side_effect=lambda site, _proxy: FakeClient([], site)) as clients,
+                        patch.object(app, "check_in", return_value=app.Result("success", "签到成功")) as check,
+                        patch.object(app, "send_wecom") as send,
+                        patch.object(app.time, "sleep"),
+                        contextlib.redirect_stdout(io.StringIO()),
+                    ):
+                        self.assertEqual(app.main(env), 0)
                     self.assertEqual([c.args[0] for c in clients.call_args_list], expected)
                     self.assertEqual([c.args[0].site for c in check.call_args_list], expected)
                     self.assertEqual(send.call_count, int(bool(expected)))
@@ -395,10 +502,14 @@ class MultiSiteTests(unittest.TestCase):
         for failure in [app.RequestError("网络请求失败"), RuntimeError(FAKE_PASSWORD), app.Result("failed", "未确认签到")]:
             for outcomes in ([failure, success], [success, failure]):
                 with self.subTest(outcomes=outcomes):
-                    with patch.object(app, "SiteClient", side_effect=lambda site: FakeClient([], site)):
-                        with patch.object(app, "check_in", side_effect=outcomes) as check:
-                            with patch.object(app, "send_wecom") as send, contextlib.redirect_stdout(io.StringIO()) as output:
-                                self.assertEqual(app.main(env), 1)
+                    with (
+                        patch.object(app, "SiteClient", side_effect=lambda site, _proxy: FakeClient([], site)),
+                        patch.object(app, "check_in", side_effect=outcomes) as check,
+                        patch.object(app, "send_wecom") as send,
+                        patch.object(app.time, "sleep"),
+                        contextlib.redirect_stdout(io.StringIO()) as output,
+                    ):
+                        self.assertEqual(app.main(env), 1)
                     self.assertEqual([c.args[0].site for c in check.call_args_list], list(app.SITES))
                     send.assert_called_once()
                     self.assertIn("签到成功", send.call_args.args[1])
