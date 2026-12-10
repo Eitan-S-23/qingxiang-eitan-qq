@@ -213,7 +213,7 @@ class AccountConfigurationTests(unittest.TestCase):
         with (
             patch.object(app, "SiteClient", side_effect=lambda site, _proxy: FakeClient([], site)) as clients,
             patch.object(app, "check_in", return_value=app.Result("success", "签到成功")) as check,
-            patch.object(app.random, "randint", side_effect=[1200, 1800]) as randint,
+            patch.object(app.random, "randint", side_effect=[180, 300]) as randint,
             patch.object(app.time, "sleep") as sleep,
             patch.object(app, "send_wecom") as send,
             contextlib.redirect_stdout(io.StringIO()) as output,
@@ -223,8 +223,8 @@ class AccountConfigurationTests(unittest.TestCase):
                          ["qingxiang", "chatflows", "qingxiang"])
         self.assertEqual([call.args[1] for call in check.call_args_list],
                          ["qx-one@example.invalid", "chat-one@example.invalid", "qx-two@example.invalid"])
-        self.assertEqual(randint.call_args_list, [((1200, 1800),), ((1200, 1800),)])
-        self.assertEqual(sleep.call_args_list, [((1200,),), ((1800,),)])
+        self.assertEqual(randint.call_args_list, [((180, 300),), ((180, 300),)])
+        self.assertEqual(sleep.call_args_list, [((180,),), ((300,),)])
         self.assertEqual(send.call_count, 1)
         for secret in ["qx-secret-one", "chat-secret-one", "qx-secret-two"]:
             self.assertNotIn(secret, output.getvalue() + send.call_args.args[1])
