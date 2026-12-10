@@ -120,7 +120,7 @@ def _run_health(native_bash, tmp_path, *, scenario="one", healthy=TARGETS[1], re
                 diagnostics_python=None):
     source = SCRIPT.read_text(encoding="utf-8")
     # 保留实际常量、give_up 和完整健康检查段，仅跳过下载/写配置/启动 daemon。
-    prefix = source.split("# ---- 1. 未配置则跳过 ----", 1)[0]
+    prefix = source.split("# ---- 1.", 1)[0]
     health = source.split("# ---- 6. 健康检查 ----", 1)[1]
     trace = tmp_path / "calls"
     trace.mkdir()
@@ -488,8 +488,8 @@ BIN_FILE=mock_mihomo
     assert (tmp_path / "validation.calls").read_text(encoding="ascii") == "called\n"
 
 
-@pytest.mark.parametrize("required", [None, "true"])
-def test_missing_config_keeps_existing_skip_behavior(native_bash, tmp_path, required):
+@pytest.mark.parametrize(("required", "expected_code"), [(None, 0), ("false", 0), ("true", 1)])
+def test_missing_config_respects_proxy_required(native_bash, tmp_path, required, expected_code):
     env = _env(tmp_path, required)
     env["CLASH_CONFIG"] = ""
     # 即使将来入口回归，也不允许单元测试真的下载程序。
@@ -498,9 +498,12 @@ def test_missing_config_keeps_existing_skip_behavior(native_bash, tmp_path, requ
         [native_bash, "--noprofile", "--norc"], input=script, cwd=ROOT, env=env,
         capture_output=True, text=True, encoding="utf-8", timeout=8,
     )
-    assert result.returncode == 0
+    assert result.returncode == expected_code
     assert "未设置 Secret CLASH_CONFIG" in result.stdout
-    assert "不会自动改为直连" in result.stdout
+    if expected_code:
+        assert "PROXY_REQUIRED=true，终止" in result.stdout
+    else:
+        assert "不会自动改为直连" in result.stdout
     assert "站点直连" not in result.stdout
     assert not (tmp_path / "mihomo").exists()
 

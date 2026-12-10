@@ -3,7 +3,7 @@
 #
 # 用法（CI）：把完整 mihomo/Clash 配置文件内容放进 Secret CLASH_CONFIG，
 # 在签到前执行本脚本。脚本会：
-#   1. 未设置 CLASH_CONFIG -> 打印跳过并 exit 0（不影响直连站点）。
+#   1. 未设置 CLASH_CONFIG -> 必需模式失败；可选模式打印跳过并 exit 0。
 #   2. 设置了 -> 下载 mihomo、结构化转换 CI config.yaml（系统 DNS、关闭桌面
 #      TUN/接口绑定、强制 mixed-port=7897）、后台启动并做健康检查。
 #
@@ -63,7 +63,7 @@ give_up() {
   exit 0
 }
 
-# ---- 1. 未配置则跳过 ----
+# ---- 1. 缺配置时按代理必需模式处理 ----
 if [ -z "${CLASH_CONFIG:-}" ]; then
   give_up "未设置 Secret CLASH_CONFIG"
 fi
