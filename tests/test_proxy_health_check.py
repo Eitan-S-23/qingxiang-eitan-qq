@@ -444,7 +444,7 @@ def test_forced_overrides_disable_ipv6_and_strip_user_supplied_key(native_bash, 
     import yaml
 
     source = SCRIPT.read_text(encoding="utf-8")
-    prefix = source.split("# ---- 1. 未配置则跳过 ----", 1)[0]
+    prefix = source.split("# ---- 1.", 1)[0]
     write_config = source.split("# ---- 3. 写 config.yaml", 1)[1].split("# ---- 4. 校验配置 ----", 1)[0]
     write_config = "# ---- 3. 写 config.yaml" + write_config
     env = _env(tmp_path, None)
@@ -466,7 +466,7 @@ def test_forced_overrides_disable_ipv6_and_strip_user_supplied_key(native_bash, 
 @pytest.mark.parametrize("required,expected_code", [(None, 0), ("true", 1)])
 def test_config_validation_does_not_replay_private_output(native_bash, tmp_path, required, expected_code):
     source = SCRIPT.read_text(encoding="utf-8")
-    prefix = source.split("# ---- 1. 未配置则跳过 ----", 1)[0]
+    prefix = source.split("# ---- 1.", 1)[0]
     validation = source.split("# ---- 4. 校验配置 ----", 1)[1].split("# ---- 5. 后台启动 ----", 1)[0]
     env = _env(tmp_path, required)
     env["VALIDATION_TRACE"] = (tmp_path / "validation.calls").as_posix()
